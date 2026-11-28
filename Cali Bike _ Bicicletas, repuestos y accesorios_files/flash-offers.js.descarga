@@ -1,0 +1,199 @@
+(() => {
+    'use strict';
+    const mount = document.getElementById('cb-flash-mount');
+    const runtime = document.getElementById('cb-flash-runtime') || mount;
+    if (!runtime?.dataset.endpoint) return;
+    let data, serverAt = 0, measuredAt = 0, timer, fetching = false, hydrating = false;
+    let clocks = [], bars = [], widgets = [], pendingHydration;
+    const now = () => serverAt + (performance.now() - measuredAt) / 1000;
+    const active = () => data?.state === 'active' && now() < data.end;
+    const candidates = '.cb-card[data-product-id], ul.products li.product, .single-product div.product[id^="product-"]';
+    const clear = () => {
+        if (mount) mount.replaceChildren();
+        document.querySelectorAll('[data-cb-flash-product]').forEach(node => { node.hidden = true; });
+        document.querySelectorAll('.cb-flash-active').forEach(node => node.classList.remove('cb-flash-active'));
+        clearTimeout(timer); clocks = []; bars = []; widgets = [];
+    };
+    const idOf = card => card.dataset.productId
+        || card.id.match(/^product-(\d+)$/)?.[1]
+        || card.className.match(/(?:^|\s)post-(\d+)(?:\s|$)/)?.[1]
+        || card.querySelector('a[data-product_id]')?.dataset.product_id;
+
+    function hydrate() {
+        if (hydrating || !data) return;
+        hydrating = true;
+        try {
+            // Una respuesta compartida: las tarjetas nuevas usan el mismo plazo.
+            document.querySelectorAll(candidates).forEach(card => {
+                const id = idOf(card), html = data.widgets?.[id];
+                // Las fichas Flash ya llegan con la imagen y el precio exactos de
+                // su variante. No sustituir ese precio por el rango del padre.
+                const fresh = card.dataset.cbFlashVariationId ? undefined : data.prices?.[id];
+                if (typeof fresh === 'string') {
+                    const target = card.matches('.cb-card') ? card.querySelector('.cb-price') : card.matches('li.product') ? card.querySelector('.price') : card.querySelector('.summary > .price');
+                    if (target && target.innerHTML !== fresh) target.innerHTML = fresh;
+                }
+                if (!html || !active()) return;
+                const summary = card.matches('.single-product div.product[id^="product-"]') ? card.querySelector('.summary') : null;
+                const surface = summary ? card.querySelector('.woocommerce-product-gallery') : card.querySelector('.cb-product-visual, .cb-card-gallery, .uicore-zoom-wrapper');
+                if (!surface) return;
+                let node = card.querySelector('[data-cb-flash-product="' + id + '"]');
+                if (!node) {
+                    const template = document.createElement('template');
+                    template.innerHTML = html;
+                    node = template.content.firstElementChild;
+                    if (!node?.matches('[data-cb-flash-product]')) return;
+                }
+                surface.classList.add('cb-flash-surface');
+                if (node.parentElement !== surface) surface.append(node);
+                if (summary) {
+                    const form = card.querySelector('.variations_form');
+                    const chosen = form?.querySelector('input.variation_id')?.value;
+                    const eligibility = data.variations?.[chosen]?.cb_flash_eligible;
+                    if (chosen && chosen !== '0') {
+                        const allowed = typeof eligibility === 'boolean' ? eligibility : form.dataset.cbFlashEligible === 'true';
+                        node.dataset.cbFlashVariation = allowed ? 'eligible' : 'excluded';
+                    } else delete node.dataset.cbFlashVariation;
+                }
+            });
+            widgets = [...document.querySelectorAll('[data-cb-flash-product]')];
+            widgets.forEach(node => {
+                node.hidden = !active() || !data.widgets?.[node.dataset.cbFlashProduct] || node.dataset.cbFlashVariation === 'excluded';
+                node.closest('.cb-card, li.product, div.product[id^="product-"]')?.classList.toggle('cb-flash-active', !node.hidden);
+                if (!node.hidden && node.dataset.cbFlashEnd !== String(data.end)) {
+                    const source = document.createElement('template');
+                    source.innerHTML = data.widgets[node.dataset.cbFlashProduct];
+                    const deadline = source.content.querySelector('.screen-reader-text:last-child');
+                    const current = node.querySelector('.screen-reader-text:last-child');
+                    if (deadline && current) current.textContent = deadline.textContent;
+                    node.dataset.cbFlashEnd = String(data.end);
+                }
+            });
+            clocks = [...document.querySelectorAll('[data-flash-countdown]')];
+            bars = [...document.querySelectorAll('[data-flash-progress]')];
+            tick();
+        } finally { hydrating = false; }
+    }
+
+    function tick() {
+        clearTimeout(timer);
+        if (!data) return;
+        const time = now();
+        if (data.state === 'scheduled') {
+            clear();
+            timer = setTimeout(refresh, Math.min(2147483000, Math.max(100, (data.start - time) * 1000 + 100)));
+            return;
+        }
+        if (!active()) {
+            const ended = data.state === 'active';
+            clear();
+            if (ended) { data.state = 'expired'; timer = setTimeout(refresh, 150); }
+            return;
+        }
+        const seconds = Math.max(0, Math.ceil(data.end - time));
+        const values = {hours: Math.floor(seconds / 3600), minutes: Math.floor(seconds / 60) % 60, seconds: seconds % 60};
+        clocks.forEach(node => {
+            if (!node.isConnected) return;
+            Object.entries(values).forEach(([unit, value]) => {
+                const digit = node.querySelector('[data-flash-unit="' + unit + '"]');
+                const text = String(value).padStart(2, '0');
+                if (digit && digit.textContent !== text) digit.textContent = text;
+            });
+        });
+        const remaining = Math.max(0, Math.min(100, (data.end - time) / (data.end - data.start) * 100));
+        bars.forEach(bar => {
+            if (!bar.isConnected) return;
+            bar.style.setProperty('--cb-flash-remaining', remaining.toFixed(4) + '%');
+            bar.setAttribute('aria-valuenow', String(Math.round(remaining)));
+        });
+        timer = setTimeout(tick, 1000);
+    }
+
+    async function refresh() {
+        if (fetching || document.hidden) return;
+        fetching = true;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 10000);
+        try {
+            const url = new URL(runtime.dataset.endpoint, location.href);
+            if (url.origin !== location.origin) throw new Error('Invalid origin');
+            url.searchParams.set('cb_time', String(Date.now()));
+            url.searchParams.set('scope', mount ? 'section' : 'timers');
+            const previous = data?.prices ? Object.keys(data.prices) : [...document.querySelectorAll('[data-cb-flash-product]')].map(n => n.dataset.cbFlashProduct);
+            url.searchParams.set('previous', [...new Set(previous)].slice(0, 12).join(','));
+            const product = document.querySelector('.single-product div.product[id^="product-"]');
+            if (product) url.searchParams.set('product', idOf(product));
+            const response = await fetch(url.href, {credentials: 'same-origin', cache: 'no-store', signal: controller.signal});
+            if (!response.ok) throw new Error('Unavailable');
+            const value = await response.json();
+            if (!Number.isFinite(value.now) || !Number.isFinite(value.end) || !Number.isFinite(value.start)
+                || typeof value.html !== 'string' || !value.widgets || typeof value.widgets !== 'object') throw new Error('Invalid response');
+            data = value; serverAt = value.now; measuredAt = performance.now();
+            if (window.jQuery && value.variations) {
+                window.jQuery('.variations_form').each(function () {
+                    const form = window.jQuery(this), variations = form.data('product_variations');
+                    if (Array.isArray(variations)) variations.forEach(v => { if (value.variations[v.variation_id]) Object.assign(v, value.variations[v.variation_id]); });
+                    const chosen = this.querySelector('input.variation_id')?.value;
+                    if (chosen && value.variations[chosen]) {
+                        const price = this.querySelector('.woocommerce-variation-price');
+                        if (price) price.innerHTML = value.variations[chosen].price_html;
+                    }
+                });
+            }
+            if (mount) {
+                mount.innerHTML = value.state === 'active' ? value.html : '';
+                const previousRegular = document.getElementById('cb-offers');
+                if (previousRegular && typeof value.regular_cards === 'string') {
+                    // Una sección nueva permite recalcular también los controles del carrusel.
+                    const regular = previousRegular.cloneNode(true);
+                    let rail = regular.querySelector('#cb-offers-products');
+                    if (!rail) {
+                        rail = document.createElement('div'); rail.id = 'cb-offers-products'; rail.className = 'cb-grid cb-product-rail';
+                        rail.tabIndex = 0; rail.setAttribute('role','group'); rail.setAttribute('aria-label','Ofertas para seguir rodando: lista de productos desplazable'); regular.append(rail);
+                    }
+                    rail.innerHTML = value.regular_cards;
+                    if (!regular.querySelector('.cb-collection-controls')) {
+                        const controls = document.createElement('div'); controls.className = 'cb-collection-controls'; controls.hidden = true;
+                        controls.innerHTML = '<span class="cb-collection-status" aria-live="polite" aria-atomic="true"></span><button type="button" data-collection-step="-1" aria-controls="cb-offers-products" aria-label="Productos anteriores">‹</button><button type="button" data-collection-step="1" aria-controls="cb-offers-products" aria-label="Más ofertas">›</button>';
+                        rail.before(controls);
+                    }
+                    regular.querySelector('.cb-collection-empty')?.remove();
+                    regular.hidden = !value.regular_cards.trim();
+                    previousRegular.replaceWith(regular);
+                }
+                document.dispatchEvent(new Event('cb:collections-updated'));
+            }
+            hydrate();
+        } catch (_) {
+            clear(); data = null;
+            timer = setTimeout(refresh, 60000);
+        } finally { clearTimeout(timeout); fetching = false; }
+    }
+
+    // Ignorar cambios del propio reloj; observar solo nuevas tarjetas.
+    const relevant = node => node.nodeType === 1 && !node.matches('.cb-flash-product, .cb-flash-digit, .cb-flash-digits')
+        && (node.matches(candidates + ',.cb-card-gallery,.cb-product-visual,.woocommerce-product-gallery') || node.querySelector(candidates));
+    new MutationObserver(records => {
+        if (!records.some(record => [...record.addedNodes].some(relevant))) return;
+        clearTimeout(pendingHydration);
+        pendingHydration = setTimeout(hydrate, 60);
+    }).observe(document.body, {childList: true, subtree: true});
+    document.addEventListener('cb:collections-updated', hydrate);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    window.addEventListener('pageshow', event => { if (event.persisted) refresh(); });
+    if (window.jQuery) {
+        window.jQuery(document).on('found_variation.cbFlash', '.variations_form', function (_event, variation) {
+            this.dataset.cbFlashEligible = String(variation.cb_flash_eligible === true);
+            const node = this.closest('div.product')?.querySelector('.woocommerce-product-gallery [data-cb-flash-product]');
+            if (!node) return;
+            if (data?.variations) data.variations[variation.variation_id] = variation;
+            node.dataset.cbFlashVariation = variation.cb_flash_eligible === true ? 'eligible' : 'excluded';
+            hydrate();
+        }).on('reset_data.cbFlash', '.variations_form', function () {
+            delete this.dataset.cbFlashEligible;
+            const node = this.closest('div.product')?.querySelector('.woocommerce-product-gallery [data-cb-flash-product]');
+            if (node) { delete node.dataset.cbFlashVariation; hydrate(); }
+        });
+    }
+    refresh();
+})();
