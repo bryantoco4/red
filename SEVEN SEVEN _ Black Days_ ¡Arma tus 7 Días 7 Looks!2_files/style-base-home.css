@@ -1,0 +1,9 @@
+div#home-banner-general, div#home-banner-mujer, div#home-banner-hombre {
+    margin: 5px 0;
+}
+
+.content-home .container-banner {
+    width: 100%;
+    height: auto;
+    position: relative;
+}
