@@ -1,0 +1,40 @@
+if (typeof jQuery != 'undefined') {
+  ahl_createGiftCampsUrls();
+} else {
+  var head = document.getElementsByTagName('head')[0];
+  var jq = document.createElement('script');
+  jq.src = 'https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js';
+  head.appendChild(jq);
+  jq.onload = function () {
+    ahl_createGiftCampsUrls();
+  }
+}
+//this function will create bars URLs
+function ahl_createGiftCampsUrls() {
+  try {
+    var campLinksArray = [];
+    var campsObj = $(".ahl_gift_app_embed");
+    var jsonVal = campsObj.val();
+    campLinksArray = $.parseJSON(jsonVal.trim());
+    campsObj.remove();
+    var isActive = 0;
+    for (var i = 0; i < campLinksArray.length; i++) {
+      var campItem = campLinksArray[i];
+      if (campItem["id"] != undefined) {
+        isActive = 1;
+        var subFolder = "gifts/";
+        var campUrl = "https://assets.appherolab.com/freegift/campaign-files/" + subFolder + campItem["id"] + ".js";
+        $.get(campUrl, function (data) {
+          var head = document.getElementsByTagName("head")[0];
+          var script = document.createElement('script');
+          script.type = "text/javascript";
+          script.appendChild(document.createTextNode(data));
+          head.appendChild(script);
+        }, 'text');
+      }
+    }
+  }
+  catch (err) {
+    //an error has been detected
+  }
+}
