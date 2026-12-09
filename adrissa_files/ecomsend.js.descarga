@@ -1,0 +1,33 @@
+/** Storefront entry: resolve release assets against this script, never the merchant page. */
+(function () {
+  var entry = document.currentScript || document.querySelector('script[data-ecomsend-tag="main-script"]');
+  if (!entry || !entry.src) {
+    console.error("EcomSend runtime entry URL is unavailable");
+    return;
+  }
+  var state = window.EcomSendApps = window.EcomSendApps || {};
+  if (state.runtimeLoading || state.runtimeLoaded) return;
+  var runtimeUrl = new URL("ecomsend-runtime-B1i3IyXD.js", entry.src).href;
+  if (!document.querySelector('link[data-ecomsend-tag="main-style"]')) {
+    var stylesheet = document.createElement("link");
+    stylesheet.rel = "stylesheet";
+    stylesheet.href = new URL("style.css", entry.src).href;
+    stylesheet.dataset.ecomsendTag = "main-style";
+    document.head.appendChild(stylesheet);
+  }
+  var runtime = document.createElement("script");
+  runtime.type = "module";
+  runtime.src = runtimeUrl;
+  runtime.dataset.ecomsendTag = "runtime-script";
+  state.runtimeLoading = true;
+  runtime.onload = function () {
+    state.runtimeLoading = false;
+    state.runtimeLoaded = true;
+  };
+  runtime.onerror = function () {
+    state.runtimeLoading = false;
+    runtime.remove();
+    console.error("EcomSend runtime failed to load", runtimeUrl);
+  };
+  document.head.appendChild(runtime);
+})();
